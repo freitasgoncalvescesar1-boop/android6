@@ -27,7 +27,10 @@ jobs:
       - name: Instalar dependências do sistema
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb x11vnc novnc websockify openjdk-17-jdk-headless unzip wget
+          sudo apt-get install -y xvfb x11vnc novnc websockify openjdk-17-jdk-headless unzip wget \
+            libpulse0 libnss3 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 \
+            libgl1 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxkbfile1
 
       - name: Instalar Android SDK e imagem Android 9
         run: |
