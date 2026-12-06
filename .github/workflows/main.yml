@@ -1,4 +1,4 @@
-name: android8-termux-ssh-root
+name: android10-termux-ssh-root
 on:
   workflow_dispatch:
     inputs:
@@ -39,7 +39,7 @@ jobs:
             libgl1 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxkbfile1
 
-      - name: Instalar Android SDK e imagem Android 8.1
+      - name: Instalar Android SDK e imagem Android 10 (API 29)
         run: |
           SDK=/home/runner/android-sdk
           mkdir -p "$SDK/cmdline-tools"
@@ -50,10 +50,10 @@ jobs:
 
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null
-          "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-27;google_apis;x86_64"
+          "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-29;google_apis;x86_64"
 
-          test -d "$SDK/system-images/android-27/google_apis/x86_64" \
-            || { echo "IMAGEM ANDROID 8.1 NÃO FOI INSTALADA"; exit 1; }
+          test -d "$SDK/system-images/android-29/google_apis/x86_64" \
+            || { echo "IMAGEM ANDROID 10 (API 29) NÃO FOI INSTALADA"; exit 1; }
 
           echo "$SDK/emulator" >> "$GITHUB_PATH"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
@@ -64,10 +64,10 @@ jobs:
           SDK=/home/runner/android-sdk
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd \
-            -n a8 -k "system-images;android-27;google_apis;x86_64" --force \
+            -n a10 -k "system-images;android-29;google_apis;x86_64" --force \
             || { echo "avdmanager falhou"; exit 1; }
-          test -f "$ANDROID_AVD_HOME/a8.ini" \
-            || { echo "a8.ini NÃO FOI CRIADO"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
+          test -f "$ANDROID_AVD_HOME/a10.ini" \
+            || { echo "a10.ini NÃO FOI CRIADO"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
 
       - name: Iniciar display virtual
         run: |
@@ -85,12 +85,12 @@ jobs:
           cd /tmp/rootAVD
           chmod +x rootAVD.sh
           # Confira no README do rootAVD o formato exato do argumento
-          ./rootAVD.sh system-images/android-27/google_apis/x86_64/ramdisk.img \
+          ./rootAVD.sh system-images/android-29/google_apis/x86_64/ramdisk.img \
             || { echo "rootAVD falhou"; exit 1; }
 
       - name: Iniciar emulador
         run: |
-          emulator -avd a8 -memory 2400 -cores 4 -no-audio -no-boot-anim \
+          emulator -avd a10 -memory 2400 -cores 4 -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
 
           timeout 180 adb wait-for-device \
@@ -166,7 +166,7 @@ jobs:
           echo "=============================================="
 
           {
-            echo "## Android 8.1 disponível"
+            echo "## Android 10 (API 29) disponível"
             echo ""
             echo "- **noVNC:** http://$TS_IP:$VNC_PORT/vnc.html"
             echo "- **SSH:** \`ssh -p $SSH_PORT $TERMUX_USER@$TS_IP\`"
