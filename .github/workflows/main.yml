@@ -150,24 +150,19 @@ jobs:
           VNC_PASS: ${{ secrets.XPASSS }}
         run: |
           TS_IP=$(tailscale ip -4 | head -1)
-          SSH_PORT=2222
           VNC_PORT=3600
 
           x11vnc -storepasswd "$VNC_PASS" /tmp/vncpass
           x11vnc -display :99 -rfbauth /tmp/vncpass -localhost -rfbport 5900 -forever -bg -o /tmp/x11vnc.log
           websockify --web /usr/share/novnc/ "$TS_IP:$VNC_PORT" localhost:5900 > /tmp/websockify.log 2>&1 &
-          socat TCP-LISTEN:$SSH_PORT,bind=$TS_IP,fork TCP:127.0.0.1:8022 > /tmp/socat.log 2>&1 &
 
           echo "=============================================="
           echo "VNC/noVNC: http://$TS_IP:$VNC_PORT/vnc.html"
-          echo "SSH:       ssh -p $SSH_PORT $TERMUX_USER@$TS_IP"
-          echo "=============================================="
 
           {
             echo "## Android 10 disponível"
             echo ""
             echo "- **noVNC:** http://$TS_IP:$VNC_PORT/vnc.html"
-            echo "- **SSH:** \`ssh -p $SSH_PORT $TERMUX_USER@$TS_IP\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Manter sessão ativa
