@@ -11,7 +11,7 @@ env:
   ANDROID_SDK_ROOT: /home/runner/android-sdk
   ANDROID_HOME: /home/runner/android-sdk
   ANDROID_AVD_HOME: /home/runner/.android/avd
-  DISPLAY: ":99"
+  DISPLAY: ':99'
 
 jobs:
   android:
@@ -43,6 +43,7 @@ jobs:
         run: |
           SDK=/home/runner/android-sdk
           mkdir -p "$SDK/cmdline-tools"
+
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdtools.zip
           unzip -q /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
           rm -rf "$SDK/cmdline-tools/latest"
@@ -66,6 +67,7 @@ jobs:
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd \
             -n a10 -k "system-images;android-29;google_apis;x86_64" --force \
             || { echo "avdmanager falhou"; exit 1; }
+
           test -f "$ANDROID_AVD_HOME/a10.ini" \
             || { echo "a10.ini NÃO FOI CRIADO"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
 
@@ -113,8 +115,6 @@ jobs:
 
           cd /tmp/rootAVD
           chmod +x rootAVD.sh
-          # O emulador já está ligado, então o rootAVD consegue falar com o adb
-          # Confira no README do rootAVD o formato exato do argumento
           ./rootAVD.sh system-images/android-29/google_apis/x86_64/ramdisk.img \
             || { echo "rootAVD falhou"; exit 1; }
 
@@ -132,40 +132,66 @@ jobs:
           TERMUX_URL: https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/termux-app_v0.119.0-beta.1+apt-android-7-github-debug_x86_64.apk
           SSH_PASS: ${{ secrets.XPASS }}
         run: |
+          set -e
+
+          if [ -z "${SSH_PASS:-}" ]; then
+            echo "Secret XPASS não configurado"
+            exit 1
+          fi
+
           wget -q "$TERMUX_URL" -O /tmp/termux.apk
           adb install -r /tmp/termux.apk
+
           adb shell pm grant com.termux android.permission.READ_EXTERNAL_STORAGE || true
           adb shell pm grant com.termux android.permission.WRITE_EXTERNAL_STORAGE || true
 
-          # Abre o Termux e dá tempo para ele instalar o bootstrap na primeira vez
           adb shell am start -n com.termux/.HomeActivity
           sleep 90
 
-          # Digita o comando de instalação e cria um marcador ao terminar
-          adb shell input text 'pkg%sinstall%s-y%sopenssh%s%s%stouch%s/sdcard/ssh_ready'
-          adb shell input keyevent 66
+          # O input de texto usa %s no lugar de espaços.
+          function termux_command() {
+            local cmd="$1"
+            local encoded
+            encoded=$(printf '%s' "$cmd" | sed 's/ /%s/g')
+            adb shell input text "$encoded"
+            adb shell input keyevent 66
+          }
 
-          timeout 900 bash -c 'until adb shell test -f /sdcard/ssh_ready; do sleep 10; done' \
-            || { echo "Instalação do openssh não terminou em 15 min"; exit 1; }
+          termux_command 'pkg update -y'
+          sleep 30
 
-          # Define a senha digitando no prompt do passwd
-          adb shell input text 'passwd'
-          adb shell input keyevent 66
+          termux_command 'pkg install -y openssh'
+          sleep 10
+
+          timeout 900 bash -c '
+            until command -v true >/dev/null 2>&1 &&
+                  adb shell "command -v sshd" >/dev/null 2>&1 &&
+                  adb shell "test -x \$PREFIX/bin/sshd"; do
+              sleep 10
+            done
+          ' || {
+            echo "Instalação do openssh não terminou em 15 min"
+            adb exec-out screencap -p > /tmp/termux-screen.png || true
+            exit 1
+          }
+
+          termux_command 'passwd'
           sleep 3
-          adb shell input text "$SSH_PASS"
-          adb shell input keyevent 66
+          termux_command "$SSH_PASS"
           sleep 2
-          adb shell input text "$SSH_PASS"
-          adb shell input keyevent 66
+          termux_command "$SSH_PASS"
           sleep 3
 
-          # Sobe o servidor SSH (porta 8022)
-          adb shell input text 'sshd'
-          adb shell input keyevent 66
+          termux_command 'sshd'
+          sleep 5
 
           adb forward tcp:8022 tcp:8022
           timeout 300 bash -c 'until nc -z 127.0.0.1 8022; do sleep 5; done' \
-            || { echo "sshd não subiu"; exit 1; }
+            || {
+              echo "sshd não subiu"
+              adb exec-out screencap -p > /tmp/termux-screen.png || true
+              exit 1
+            }
 
           TERMUX_USER=$(adb shell ls -ld /data/data/com.termux | awk '{print $3}' | tr -d '\r')
           echo "TERMUX_USER=$TERMUX_USER" >> "$GITHUB_ENV"
@@ -196,7 +222,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Manter sessão ativa
-        run: sleep 18000  # 5h
+        run: sleep 18000
 
       - name: Log do emulador
         if: always()
