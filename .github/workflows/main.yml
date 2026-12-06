@@ -130,7 +130,7 @@ jobs:
       - name: Instalar Termux e sshd no emulador
         env:
           TERMUX_URL: https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/termux-app_v0.119.0-beta.1+apt-android-7-github-debug_x86_64.apk
-          SSH_PASS: ${{ secrets.XPASS }}
+          SSH_PASS: ${{ secrets.XPASSS }}
         run: |
           set -e
 
@@ -198,7 +198,7 @@ jobs:
 
       - name: Expor tela e SSH na tailnet
         env:
-          VNC_PASS: ${{ secrets.XPASS }}
+          VNC_PASS: ${{ secrets.XPASSS }}
         run: |
           TS_IP=$(tailscale ip -4 | head -1)
           SSH_PORT=2222
