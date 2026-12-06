@@ -1,6 +1,12 @@
 name: android9-user-vnc
 on: workflow_dispatch
 
+env:
+  ANDROID_SDK_ROOT: /home/runner/android-sdk
+  ANDROID_HOME: /home/runner/android-sdk
+  ANDROID_AVD_HOME: /home/runner/.android/avd
+  DISPLAY: ":99"
+
 jobs:
   android:
     runs-on: ubuntu-latest
@@ -11,44 +17,68 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
 
       - name: Conectar ao Tailscale
         uses: tailscale/github-action@v2
         with:
           authkey: ${{ secrets.TAIL_KEY }}
 
-      - name: Instalar dependências
+      - name: Instalar dependências do sistema
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb x11vnc novnc websockify openjdk-17-jdk-headless unzip wget
+
+      - name: Instalar Android SDK e imagem Android 9
+        run: |
+          SDK=/home/runner/android-sdk
+          mkdir -p "$SDK/cmdline-tools"
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdtools.zip
-          mkdir -p $HOME/android-sdk/cmdline-tools
-          unzip -q /tmp/cmdtools.zip -d $HOME/android-sdk/cmdline-tools
-          mv $HOME/android-sdk/cmdline-tools/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
-          export ANDROID_HOME=$HOME/android-sdk
-          export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin
-          yes | sdkmanager --licenses >/dev/null
-          sdkmanager "emulator" "platform-tools" "system-images;android-28;google_apis;x86_64" \
-            || { echo "Falha ao instalar pacotes do SDK"; exit 1; }
-          echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
-          echo "$HOME/android-sdk/emulator:$HOME/android-sdk/platform-tools:$HOME/android-sdk/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          unzip -q /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
+          rm -rf "$SDK/cmdline-tools/latest"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null
+          "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-28;google_apis;x86_64"
+
+          test -d "$SDK/system-images/android-28/google_apis/x86_64" \
+            || { echo "IMAGEM ANDROID 9 NÃO FOI INSTALADA"; exit 1; }
+
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/emulator" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
       - name: Criar AVD
         run: |
-          echo no | avdmanager create avd -n a9 -k "system-images;android-28;google_apis;x86_64" --force
-          avdmanager list avd
+          SDK=/home/runner/android-sdk
+          export ANDROID_SDK_ROOT="$SDK"
+          export ANDROID_AVD_HOME=/home/runner/.android/avd
+          mkdir -p "$ANDROID_AVD_HOME"
+
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd \
+            -n a9 -k "system-images;android-28;google_apis;x86_64" --force \
+            || { echo "avdmanager falhou"; exit 1; }
+
+          "$SDK/cmdline-tools/latest/bin/avdmanager" list avd
+          test -f "$ANDROID_AVD_HOME/a9.ini" \
+            || { echo "a9.ini NÃO FOI CRIADO em $ANDROID_AVD_HOME"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
 
       - name: Iniciar display virtual
         run: |
           Xvfb :99 -screen 0 1280x720x24 > /tmp/xvfb.log 2>&1 &
-          echo "DISPLAY=:99" >> $GITHUB_ENV
+          sleep 2
 
       - name: Iniciar emulador
         run: |
+          emulator -list-avds
           emulator -avd a9 -memory 2400 -cores 4 -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
 
-          timeout 180 adb wait-for-device || { echo "Emulador não apareceu no adb"; tail -n 100 /tmp/emulator.log; exit 1; }
+          timeout 180 adb wait-for-device \
+            || { echo "Emulador não apareceu no adb"; tail -n 100 /tmp/emulator.log; exit 1; }
 
           timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
             || { echo "Não bootou em 15 min"; tail -n 100 /tmp/emulator.log; exit 1; }
