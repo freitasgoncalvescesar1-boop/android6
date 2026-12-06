@@ -62,7 +62,7 @@ jobs:
 
       - name: Expor tela na tailnet (porta 3600)
         env:
-          VNC_PASS: ${{ secrets.XPASS }}
+          VNC_PASS: ${{ secrets.XPASSS }}
         run: |
           TS_IP=$(tailscale ip -4 | head -1)
           PORT=3600
