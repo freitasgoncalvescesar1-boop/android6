@@ -1,5 +1,11 @@
-name: android9-user-vnc
-on: workflow_dispatch
+name: android8-termux-ssh-root
+on:
+  workflow_dispatch:
+    inputs:
+      root:
+        description: 'Aplicar root (Magisk via rootAVD)'
+        type: boolean
+        default: true
 
 env:
   ANDROID_SDK_ROOT: /home/runner/android-sdk
@@ -27,12 +33,13 @@ jobs:
       - name: Instalar dependências do sistema
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb x11vnc novnc websockify openjdk-17-jdk-headless unzip wget \
+          sudo apt-get install -y xvfb x11vnc novnc websockify socat netcat-openbsd \
+            openjdk-17-jdk-headless unzip wget git file \
             libpulse0 libnss3 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 \
             libgl1 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxkbfile1
 
-      - name: Instalar Android SDK e imagem Android 9
+      - name: Instalar Android SDK e imagem Android 8.1
         run: |
           SDK=/home/runner/android-sdk
           mkdir -p "$SDK/cmdline-tools"
@@ -43,13 +50,11 @@ jobs:
 
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null
-          "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-28;google_apis;x86_64"
+          "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-27;google_apis;x86_64"
 
-          test -d "$SDK/system-images/android-28/google_apis/x86_64" \
-            || { echo "IMAGEM ANDROID 9 NÃO FOI INSTALADA"; exit 1; }
+          test -d "$SDK/system-images/android-27/google_apis/x86_64" \
+            || { echo "IMAGEM ANDROID 8.1 NÃO FOI INSTALADA"; exit 1; }
 
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "$SDK/emulator" >> "$GITHUB_PATH"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
           echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
@@ -57,27 +62,35 @@ jobs:
       - name: Criar AVD
         run: |
           SDK=/home/runner/android-sdk
-          export ANDROID_SDK_ROOT="$SDK"
-          export ANDROID_AVD_HOME=/home/runner/.android/avd
           mkdir -p "$ANDROID_AVD_HOME"
-
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd \
-            -n a9 -k "system-images;android-28;google_apis;x86_64" --force \
+            -n a8 -k "system-images;android-27;google_apis;x86_64" --force \
             || { echo "avdmanager falhou"; exit 1; }
-
-          "$SDK/cmdline-tools/latest/bin/avdmanager" list avd
-          test -f "$ANDROID_AVD_HOME/a9.ini" \
-            || { echo "a9.ini NÃO FOI CRIADO em $ANDROID_AVD_HOME"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
+          test -f "$ANDROID_AVD_HOME/a8.ini" \
+            || { echo "a8.ini NÃO FOI CRIADO"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
 
       - name: Iniciar display virtual
         run: |
           Xvfb :99 -screen 0 1280x720x24 > /tmp/xvfb.log 2>&1 &
           sleep 2
 
+      - name: Aplicar root (Magisk via rootAVD)
+        if: inputs.root
+        run: |
+          git clone --depth 1 https://github.com/GuhDoy/rootAVD.git /tmp/rootAVD
+          wget -q "https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/com.topjohnwu.magisk_22.1-22100_minAPI17.x86_64.arm64-v8a.armeabi-v7a.x86.nodpi._apkmirror.com.apk" \
+            -O /tmp/rootAVD/Magisk.apk
+          file /tmp/rootAVD/Magisk.apk | grep -qi "zip" \
+            || { echo "Download do Magisk não retornou um APK"; head -c 300 /tmp/rootAVD/Magisk.apk; exit 1; }
+          cd /tmp/rootAVD
+          chmod +x rootAVD.sh
+          # Confira no README do rootAVD o formato exato do argumento
+          ./rootAVD.sh system-images/android-27/google_apis/x86_64/ramdisk.img \
+            || { echo "rootAVD falhou"; exit 1; }
+
       - name: Iniciar emulador
         run: |
-          emulator -list-avds
-          emulator -avd a9 -memory 2400 -cores 4 -no-audio -no-boot-anim \
+          emulator -avd a8 -memory 2400 -cores 4 -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
 
           timeout 180 adb wait-for-device \
@@ -87,30 +100,76 @@ jobs:
             || { echo "Não bootou em 15 min"; tail -n 100 /tmp/emulator.log; exit 1; }
 
           adb shell getprop ro.build.version.release
-          adb shell id
+          if [ "${{ inputs.root }}" = "true" ]; then
+            adb shell su -c id || echo "AVISO: root não ativo"
+          fi
 
-      - name: Expor tela na tailnet (porta 3600)
+      - name: Instalar Termux e sshd no emulador
+        env:
+          TERMUX_URL: https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/termux-app_v0.119.0-beta.1+apt-android-7-github-debug_x86_64.apk
+          SSH_PASS: ${{ secrets.XPASS }}
+        run: |
+          wget -q "$TERMUX_URL" -O /tmp/termux.apk
+          adb install -r /tmp/termux.apk
+          adb shell pm grant com.termux com.termux.permission.RUN_COMMAND || true
+
+          # Abre o Termux uma vez para criar as pastas de configuração
+          adb shell am start -n com.termux/.HomeActivity
+          sleep 25
+
+          # Libera comandos externos digitando no Termux (frágil)
+          adb shell input text 'mkdir%s-p%s$HOME/.termux;echo%sallow-external-apps=true%s>%s$HOME/.termux/termux.properties'
+          adb shell input keyevent 66
+          sleep 3
+          adb shell input text 'termux-reload-settings'
+          adb shell input keyevent 66
+          sleep 3
+
+          # Script que instala e sobe o sshd (a senha entra aqui)
+          cat > /tmp/setup.sh <<EOF
+          pkg install -y openssh
+          printf '%s\n%s\n' "$SSH_PASS" "$SSH_PASS" | passwd
+          sshd
+          EOF
+          adb push /tmp/setup.sh /data/local/tmp/setup.sh
+
+          adb shell am startservice -n com.termux/com.termux.app.RunCommandService \
+            -a com.termux.RUN_COMMAND \
+            --es com.termux.RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/bash \
+            --esa com.termux.RUN_COMMAND_ARGUMENTS "/data/local/tmp/setup.sh" \
+            --ez com.termux.RUN_COMMAND_BACKGROUND true
+
+          # Encaminha a porta 8022 do emulador para o runner
+          adb forward tcp:8022 tcp:8022
+          timeout 900 bash -c 'until nc -z 127.0.0.1 8022; do sleep 10; done' \
+            || { echo "sshd não subiu em 15 min"; exit 1; }
+
+          TERMUX_USER=$(adb shell ls -ld /data/data/com.termux | awk '{print $3}' | tr -d '\r')
+          echo "TERMUX_USER=$TERMUX_USER" >> "$GITHUB_ENV"
+
+      - name: Expor tela e SSH na tailnet
         env:
           VNC_PASS: ${{ secrets.XPASSS }}
         run: |
           TS_IP=$(tailscale ip -4 | head -1)
-          PORT=3600
+          SSH_PORT=2222
+          VNC_PORT=3600
 
           x11vnc -storepasswd "$VNC_PASS" /tmp/vncpass
           x11vnc -display :99 -rfbauth /tmp/vncpass -localhost -rfbport 5900 -forever -bg -o /tmp/x11vnc.log
-          websockify --web /usr/share/novnc/ "$TS_IP:$PORT" localhost:5900 > /tmp/websockify.log 2>&1 &
+          websockify --web /usr/share/novnc/ "$TS_IP:$VNC_PORT" localhost:5900 > /tmp/websockify.log 2>&1 &
+          socat TCP-LISTEN:$SSH_PORT,bind=$TS_IP,fork TCP:127.0.0.1:8022 > /tmp/socat.log 2>&1 &
 
-          ENDPOINT="$TS_IP:$PORT"
           echo "=============================================="
-          echo "IP:PORTA (Tailscale) -> $ENDPOINT"
-          echo "noVNC: http://$ENDPOINT/vnc.html"
+          echo "VNC/noVNC: http://$TS_IP:$VNC_PORT/vnc.html"
+          echo "SSH:       ssh -p $SSH_PORT $TERMUX_USER@$TS_IP"
           echo "=============================================="
 
           {
-            echo "## Tela Android 9 disponível"
+            echo "## Android 8.1 disponível"
             echo ""
-            echo "- **IP:PORTA:** \`$ENDPOINT\`"
-            echo "- **noVNC:** http://$ENDPOINT/vnc.html"
+            echo "- **noVNC:** http://$TS_IP:$VNC_PORT/vnc.html"
+            echo "- **SSH:** \`ssh -p $SSH_PORT $TERMUX_USER@$TS_IP\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Manter sessão ativa
