@@ -1,198 +1,57 @@
-name: android10-root-vnc
+name: ssh-root-tailscale
 on:
   workflow_dispatch:
-    inputs:
-      root_mode:
-        description: 'Modo de root'
-        type: choice
-        options: [auto, magisk, inject, none]
-        default: auto
-
-env:
-  ANDROID_SDK_ROOT: /home/runner/android-sdk
-  ANDROID_HOME: /home/runner/android-sdk
-  ANDROID_AVD_HOME: /home/runner/.android/avd
-  DISPLAY: ":99"
 
 jobs:
-  android:
+  ssh:
     runs-on: ubuntu-latest
     timeout-minutes: 340
 
     steps:
-      - name: Habilitar KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          ls -la /dev/kvm
-
       - name: Conectar ao Tailscale
         uses: tailscale/github-action@v2
         with:
           authkey: ${{ secrets.TAIL_KEY }}
 
-      - name: Instalar dependências do sistema
+      - name: Configurar SSH como root
+        env:
+          ROOT_PASS: ${{ secrets.XPASSS }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb x11vnc novnc websockify \
-            openjdk-17-jdk-headless unzip wget git file \
-            libpulse0 libnss3 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 \
-            libgl1 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
-            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxkbfile1
-
-      - name: Instalar Android SDK e imagem Android 10
-        run: |
-          SDK=/home/runner/android-sdk
-          mkdir -p "$SDK/cmdline-tools"
-          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdtools.zip
-          unzip -q /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
-          rm -rf "$SDK/cmdline-tools/latest"
-          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
-
-          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null
-          "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-29;google_apis;x86_64"
-
-          test -d "$SDK/system-images/android-29/google_apis/x86_64" \
-            || { echo "IMAGEM ANDROID 10 NÃO FOI INSTALADA"; exit 1; }
-
-          echo "$SDK/emulator" >> "$GITHUB_PATH"
-          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
-          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-
-      - name: Criar AVD
-        run: |
-          SDK=/home/runner/android-sdk
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd \
-            -n a10 -k "system-images;android-29;google_apis;x86_64" --force \
-            || { echo "avdmanager falhou"; exit 1; }
-          test -f "$ANDROID_AVD_HOME/a10.ini" \
-            || { echo "a10.ini NÃO FOI CRIADO"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
-
-      - name: Iniciar display virtual
-        run: |
-          Xvfb :99 -screen 0 1280x720x24 > /tmp/xvfb.log 2>&1 &
-          sleep 2
-
-      - name: Iniciar emulador
-        run: |
-          emulator -avd a10 -memory 2400 -cores 4 -no-audio -no-boot-anim \
-            -no-snapshot -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
-
-          timeout 180 adb wait-for-device \
-            || { echo "Emulador não apareceu no adb"; tail -n 100 /tmp/emulator.log; exit 1; }
-
-          timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
-            || { echo "Não bootou em 15 min"; tail -n 100 /tmp/emulator.log; exit 1; }
-
-          echo "Android: $(adb shell getprop ro.build.version.release | tr -d '\r')"
-          echo "build.type: $(adb shell getprop ro.build.type | tr -d '\r')"
-          echo "debuggable: $(adb shell getprop ro.debuggable | tr -d '\r')"
-
-      - name: Verificar root nativo (adb root)
-        run: |
-          ROOT_NATIVO=false
-          if adb root > /tmp/adbroot.log 2>&1; then
-            adb wait-for-device
-            if adb shell id | grep -q "uid=0"; then
-              ROOT_NATIVO=true
-            fi
+          if [ -z "$ROOT_PASS" ]; then
+            echo "Secret XPASSS não configurado"
+            exit 1
           fi
-          cat /tmp/adbroot.log
-          echo "ROOT_NATIVO=$ROOT_NATIVO" >> "$GITHUB_ENV"
-          echo "Root nativo: $ROOT_NATIVO"
 
-      - name: Injetar su (setuid) no /system
-        if: inputs.root_mode == 'inject'
+          echo "root:$ROOT_PASS" | sudo chpasswd
+
+          sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+          sudo grep -q '^PermitRootLogin yes' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' | sudo tee -a /etc/ssh/sshd_config
+          sudo grep -q '^PasswordAuthentication yes' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' | sudo tee -a /etc/ssh/sshd_config
+
+          sudo systemctl restart ssh
+          sudo systemctl is-active ssh
+
+      - name: Mostrar como conectar
         env:
-          SU_URL: ${{ secrets.SU_URL }}
-        run: |
-          if [ -z "$SU_URL" ]; then echo "Secret SU_URL não configurado"; exit 1; fi
-          wget -q "$SU_URL" -O /tmp/su
-          file /tmp/su | grep -qi "ELF" \
-            || { echo "SU_URL não é um binário ELF"; exit 1; }
-
-          adb root
-          adb wait-for-device
-          adb disable-verity
-          adb reboot
-          adb wait-for-device
-          timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
-            || { echo "Não bootou após disable-verity"; exit 1; }
-
-          adb root
-          adb wait-for-device
-          adb remount
-          adb shell mkdir -p /system/xbin
-          adb push /tmp/su /system/xbin/su
-          adb shell chown root:root /system/xbin/su
-          adb shell chmod 6755 /system/xbin/su
-          adb shell ls -l /system/xbin/su
-
-      - name: Aplicar root via Magisk (rootAVD)
-        if: ${{ inputs.root_mode == 'magisk' || (inputs.root_mode == 'auto' && env.ROOT_NATIVO != 'true') }}
-        run: |
-          git clone --depth 1 https://github.com/GuhDoy/rootAVD.git /tmp/rootAVD
-          wget -q "https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/com.topjohnwu.magisk_22.1-22100_minAPI17.x86_64.arm64-v8a.armeabi-v7a.x86.nodpi._apkmirror.com.apk" \
-            -O /tmp/rootAVD/Magisk.apk
-          file /tmp/rootAVD/Magisk.apk | grep -qi "zip" \
-            || { echo "Download do Magisk não retornou um APK"; exit 1; }
-
-          cd /tmp/rootAVD
-          chmod +x rootAVD.sh
-          ./rootAVD.sh system-images/android-29/google_apis/x86_64/ramdisk.img \
-            || { echo "rootAVD falhou"; exit 1; }
-
-          # Espera o emulador desligar após o rootAVD
-          timeout 120 bash -c 'while adb devices | grep -q "emulator-"; do sleep 5; done' || true
-
-          # Liga de novo com o ramdisk patchado
-          emulator -avd a10 -memory 2400 -cores 4 -no-audio -no-boot-anim \
-            -no-snapshot -gpu swiftshader_indirect > /tmp/emulator2.log 2>&1 &
-
-          timeout 180 adb wait-for-device \
-            || { echo "Emulador não apareceu após o root"; tail -n 100 /tmp/emulator2.log; exit 1; }
-
-          timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
-            || { echo "Não bootou após o root"; tail -n 100 /tmp/emulator2.log; exit 1; }
-
-          adb shell su -c id | grep -q "uid=0" \
-            || { echo "ROOT NÃO ATIVO"; exit 1; }
-          echo "Root via Magisk ativo"
-
-      - name: Instalar Termux no emulador
-        env:
-          TERMUX_URL: https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/termux-app_v0.119.0-beta.1+apt-android-7-github-debug_x86_64.apk
-        run: |
-          wget -q "$TERMUX_URL" -O /tmp/termux.apk
-          adb install -r /tmp/termux.apk
-          adb shell am start -n com.termux/.HomeActivity
-
-      - name: Expor tela na tailnet
-        env:
-          VNC_PASS: ${{ secrets.XPASS }}
+          ROOT_PASS: ${{ secrets.XPASSS }}
         run: |
           TS_IP=$(tailscale ip -4 | head -1)
-          VNC_PORT=3600
-
-          x11vnc -storepasswd "$VNC_PASS" /tmp/vncpass
-          x11vnc -display :99 -rfbauth /tmp/vncpass -localhost -rfbport 5900 -forever -bg -o /tmp/x11vnc.log
-          websockify --web /usr/share/novnc/ "$TS_IP:$VNC_PORT" localhost:5900 > /tmp/websockify.log 2>&1 &
 
           echo "=============================================="
-          echo "VNC/noVNC: http://$TS_IP:$VNC_PORT/vnc.html"
+          echo "Conecte pelo seu Termux (com o Tailscale ligado):"
+          echo ""
+          echo "  ssh root@$TS_IP"
+          echo ""
+          echo "Senha: $ROOT_PASS"
           echo "=============================================="
 
           {
-            echo "## Android 10 disponível"
+            echo "## SSH root disponível"
             echo ""
-            echo "- **noVNC:** http://$TS_IP:$VNC_PORT/vnc.html"
+            echo "- **Comando:** \`ssh root@$TS_IP\`"
+            echo "- **Senha:** a do secret XPASSS"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Manter sessão ativa
-        run: sleep 18000
-
-      - name: Log do emulador
-        if: always()
-        run: cat /tmp/emulator.log || true
+        run: sleep 18000  # 5h
