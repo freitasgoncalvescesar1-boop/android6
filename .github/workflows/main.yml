@@ -145,57 +145,6 @@ jobs:
           adb shell pm grant com.termux android.permission.READ_EXTERNAL_STORAGE || true
           adb shell pm grant com.termux android.permission.WRITE_EXTERNAL_STORAGE || true
 
-          adb shell am start -n com.termux/.HomeActivity
-          sleep 90
-
-          # O input de texto usa %s no lugar de espaços.
-          function termux_command() {
-            local cmd="$1"
-            local encoded
-            encoded=$(printf '%s' "$cmd" | sed 's/ /%s/g')
-            adb shell input text "$encoded"
-            adb shell input keyevent 66
-          }
-
-          termux_command 'pkg update -y'
-          sleep 30
-
-          termux_command 'pkg install -y openssh'
-          sleep 10
-
-          timeout 900 bash -c '
-            until command -v true >/dev/null 2>&1 &&
-                  adb shell "command -v sshd" >/dev/null 2>&1 &&
-                  adb shell "test -x \$PREFIX/bin/sshd"; do
-              sleep 10
-            done
-          ' || {
-            echo "Instalação do openssh não terminou em 15 min"
-            adb exec-out screencap -p > /tmp/termux-screen.png || true
-            exit 1
-          }
-
-          termux_command 'passwd'
-          sleep 3
-          termux_command "$SSH_PASS"
-          sleep 2
-          termux_command "$SSH_PASS"
-          sleep 3
-
-          termux_command 'sshd'
-          sleep 5
-
-          adb forward tcp:8022 tcp:8022
-          timeout 300 bash -c 'until nc -z 127.0.0.1 8022; do sleep 5; done' \
-            || {
-              echo "sshd não subiu"
-              adb exec-out screencap -p > /tmp/termux-screen.png || true
-              exit 1
-            }
-
-          TERMUX_USER=$(adb shell ls -ld /data/data/com.termux | awk '{print $3}' | tr -d '\r')
-          echo "TERMUX_USER=$TERMUX_USER" >> "$GITHUB_ENV"
-
       - name: Expor tela e SSH na tailnet
         env:
           VNC_PASS: ${{ secrets.XPASSS }}
