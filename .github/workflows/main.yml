@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       root:
-        description: 'Aplicar root (Magisk via rootAVD)'
+        description: 'Aplicar root via Magisk se a imagem não tiver root nativo'
         type: boolean
         default: true
 
@@ -39,7 +39,7 @@ jobs:
             libgl1 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxkbfile1
 
-      - name: Instalar Android SDK e imagem Android 10 (API 29)
+      - name: Instalar Android SDK e imagem Android 10
         run: |
           SDK=/home/runner/android-sdk
           mkdir -p "$SDK/cmdline-tools"
@@ -53,7 +53,7 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-29;google_apis;x86_64"
 
           test -d "$SDK/system-images/android-29/google_apis/x86_64" \
-            || { echo "IMAGEM ANDROID 10 (API 29) NÃO FOI INSTALADA"; exit 1; }
+            || { echo "IMAGEM ANDROID 10 NÃO FOI INSTALADA"; exit 1; }
 
           echo "$SDK/emulator" >> "$GITHUB_PATH"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
@@ -74,20 +74,6 @@ jobs:
           Xvfb :99 -screen 0 1280x720x24 > /tmp/xvfb.log 2>&1 &
           sleep 2
 
-      - name: Aplicar root (Magisk via rootAVD)
-        if: inputs.root
-        run: |
-          git clone --depth 1 https://github.com/GuhDoy/rootAVD.git /tmp/rootAVD
-          wget -q "https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/com.topjohnwu.magisk_22.1-22100_minAPI17.x86_64.arm64-v8a.armeabi-v7a.x86.nodpi._apkmirror.com.apk" \
-            -O /tmp/rootAVD/Magisk.apk
-          file /tmp/rootAVD/Magisk.apk | grep -qi "zip" \
-            || { echo "Download do Magisk não retornou um APK"; head -c 300 /tmp/rootAVD/Magisk.apk; exit 1; }
-          cd /tmp/rootAVD
-          chmod +x rootAVD.sh
-          # Confira no README do rootAVD o formato exato do argumento
-          ./rootAVD.sh system-images/android-29/google_apis/x86_64/ramdisk.img \
-            || { echo "rootAVD falhou"; exit 1; }
-
       - name: Iniciar emulador
         run: |
           emulator -avd a10 -memory 2400 -cores 4 -no-audio -no-boot-anim \
@@ -99,10 +85,47 @@ jobs:
           timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
             || { echo "Não bootou em 15 min"; tail -n 100 /tmp/emulator.log; exit 1; }
 
-          adb shell getprop ro.build.version.release
-          if [ "${{ inputs.root }}" = "true" ]; then
-            adb shell su -c id || echo "AVISO: root não ativo"
+          echo "Android: $(adb shell getprop ro.build.version.release | tr -d '\r')"
+          echo "build.type: $(adb shell getprop ro.build.type | tr -d '\r')"
+          echo "debuggable: $(adb shell getprop ro.debuggable | tr -d '\r')"
+
+      - name: Verificar root nativo (adb root)
+        run: |
+          ROOT_NATIVO=false
+          if adb root > /tmp/adbroot.log 2>&1; then
+            adb wait-for-device
+            if adb shell id | grep -q "uid=0"; then
+              ROOT_NATIVO=true
+            fi
           fi
+          cat /tmp/adbroot.log
+          echo "ROOT_NATIVO=$ROOT_NATIVO" >> "$GITHUB_ENV"
+          echo "Root nativo: $ROOT_NATIVO"
+
+      - name: Aplicar root via Magisk (rootAVD)
+        if: ${{ inputs.root && env.ROOT_NATIVO != 'true' }}
+        run: |
+          git clone --depth 1 https://github.com/GuhDoy/rootAVD.git /tmp/rootAVD
+          wget -q "https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/com.topjohnwu.magisk_22.1-22100_minAPI17.x86_64.arm64-v8a.armeabi-v7a.x86.nodpi._apkmirror.com.apk" \
+            -O /tmp/rootAVD/Magisk.apk
+          file /tmp/rootAVD/Magisk.apk | grep -qi "zip" \
+            || { echo "Download do Magisk não retornou um APK"; exit 1; }
+
+          cd /tmp/rootAVD
+          chmod +x rootAVD.sh
+          # O emulador já está ligado, então o rootAVD consegue falar com o adb
+          # Confira no README do rootAVD o formato exato do argumento
+          ./rootAVD.sh system-images/android-29/google_apis/x86_64/ramdisk.img \
+            || { echo "rootAVD falhou"; exit 1; }
+
+          adb reboot
+          adb wait-for-device
+          timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
+            || { echo "Não bootou após o root"; exit 1; }
+
+          adb shell su -c id | grep -q "uid=0" \
+            || { echo "ROOT NÃO ATIVO"; exit 1; }
+          echo "Root via Magisk ativo"
 
       - name: Instalar Termux e sshd no emulador
         env:
@@ -111,45 +134,45 @@ jobs:
         run: |
           wget -q "$TERMUX_URL" -O /tmp/termux.apk
           adb install -r /tmp/termux.apk
-          adb shell pm grant com.termux com.termux.permission.RUN_COMMAND || true
+          adb shell pm grant com.termux android.permission.READ_EXTERNAL_STORAGE || true
+          adb shell pm grant com.termux android.permission.WRITE_EXTERNAL_STORAGE || true
 
-          # Abre o Termux uma vez para criar as pastas de configuração
+          # Abre o Termux e dá tempo para ele instalar o bootstrap na primeira vez
           adb shell am start -n com.termux/.HomeActivity
-          sleep 25
+          sleep 90
 
-          # Libera comandos externos digitando no Termux (frágil)
-          adb shell input text 'mkdir%s-p%s$HOME/.termux;echo%sallow-external-apps=true%s>%s$HOME/.termux/termux.properties'
+          # Digita o comando de instalação e cria um marcador ao terminar
+          adb shell input text 'pkg%sinstall%s-y%sopenssh%s%s%stouch%s/sdcard/ssh_ready'
+          adb shell input keyevent 66
+
+          timeout 900 bash -c 'until adb shell test -f /sdcard/ssh_ready; do sleep 10; done' \
+            || { echo "Instalação do openssh não terminou em 15 min"; exit 1; }
+
+          # Define a senha digitando no prompt do passwd
+          adb shell input text 'passwd'
           adb shell input keyevent 66
           sleep 3
-          adb shell input text 'termux-reload-settings'
+          adb shell input text "$SSH_PASS"
+          adb shell input keyevent 66
+          sleep 2
+          adb shell input text "$SSH_PASS"
           adb shell input keyevent 66
           sleep 3
 
-          # Script que instala e sobe o sshd (a senha entra aqui)
-          cat > /tmp/setup.sh <<EOF
-          pkg install -y openssh
-          printf '%s\n%s\n' "$SSH_PASS" "$SSH_PASS" | passwd
-          sshd
-          EOF
-          adb push /tmp/setup.sh /data/local/tmp/setup.sh
+          # Sobe o servidor SSH (porta 8022)
+          adb shell input text 'sshd'
+          adb shell input keyevent 66
 
-          adb shell am startservice -n com.termux/com.termux.app.RunCommandService \
-            -a com.termux.RUN_COMMAND \
-            --es com.termux.RUN_COMMAND_PATH /data/data/com.termux/files/usr/bin/bash \
-            --esa com.termux.RUN_COMMAND_ARGUMENTS "/data/local/tmp/setup.sh" \
-            --ez com.termux.RUN_COMMAND_BACKGROUND true
-
-          # Encaminha a porta 8022 do emulador para o runner
           adb forward tcp:8022 tcp:8022
-          timeout 900 bash -c 'until nc -z 127.0.0.1 8022; do sleep 10; done' \
-            || { echo "sshd não subiu em 15 min"; exit 1; }
+          timeout 300 bash -c 'until nc -z 127.0.0.1 8022; do sleep 5; done' \
+            || { echo "sshd não subiu"; exit 1; }
 
           TERMUX_USER=$(adb shell ls -ld /data/data/com.termux | awk '{print $3}' | tr -d '\r')
           echo "TERMUX_USER=$TERMUX_USER" >> "$GITHUB_ENV"
 
       - name: Expor tela e SSH na tailnet
         env:
-          VNC_PASS: ${{ secrets.XPASSS }}
+          VNC_PASS: ${{ secrets.XPASS }}
         run: |
           TS_IP=$(tailscale ip -4 | head -1)
           SSH_PORT=2222
@@ -166,7 +189,7 @@ jobs:
           echo "=============================================="
 
           {
-            echo "## Android 10 (API 29) disponível"
+            echo "## Android 10 disponível"
             echo ""
             echo "- **noVNC:** http://$TS_IP:$VNC_PORT/vnc.html"
             echo "- **SSH:** \`ssh -p $SSH_PORT $TERMUX_USER@$TS_IP\`"
