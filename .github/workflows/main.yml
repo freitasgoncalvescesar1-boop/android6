@@ -1,4 +1,4 @@
-name: android6-user-vnc
+name: android9-user-vnc
 on: workflow_dispatch
 
 jobs:
@@ -28,13 +28,15 @@ jobs:
           export ANDROID_HOME=$HOME/android-sdk
           export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin
           yes | sdkmanager --licenses >/dev/null
-          sdkmanager "emulator" "platform-tools" "system-images;android-23;google_apis;x86_64"
+          sdkmanager "emulator" "platform-tools" "system-images;android-28;google_apis;x86_64" \
+            || { echo "Falha ao instalar pacotes do SDK"; exit 1; }
           echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
           echo "$HOME/android-sdk/emulator:$HOME/android-sdk/platform-tools:$HOME/android-sdk/cmdline-tools/latest/bin" >> $GITHUB_PATH
 
       - name: Criar AVD
         run: |
-          echo no | avdmanager create avd -n a6 -k "system-images;android-23;google_apis;x86_64" --force
+          echo no | avdmanager create avd -n a9 -k "system-images;android-28;google_apis;x86_64" --force
+          avdmanager list avd
 
       - name: Iniciar display virtual
         run: |
@@ -43,16 +45,15 @@ jobs:
 
       - name: Iniciar emulador
         run: |
-          emulator -avd a6 -memory 2400 -cores 4 -no-audio -no-boot-anim \
+          emulator -avd a9 -memory 2400 -cores 4 -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
 
-          # Espera o dispositivo aparecer no adb, no máximo 3 min
           timeout 180 adb wait-for-device || { echo "Emulador não apareceu no adb"; tail -n 100 /tmp/emulator.log; exit 1; }
 
-          # Espera o boot completar, no máximo 15 min
           timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
             || { echo "Não bootou em 15 min"; tail -n 100 /tmp/emulator.log; exit 1; }
 
+          adb shell getprop ro.build.version.release
           adb shell id
 
       - name: Expor tela na tailnet (porta 3600)
@@ -73,14 +74,14 @@ jobs:
           echo "=============================================="
 
           {
-            echo "## Tela Android 6 disponível"
+            echo "## Tela Android 9 disponível"
             echo ""
             echo "- **IP:PORTA:** \`$ENDPOINT\`"
             echo "- **noVNC:** http://$ENDPOINT/vnc.html"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Manter sessão ativa
-        run: sleep 19800  # 5h30
+        run: sleep 18000  # 5h
 
       - name: Log do emulador
         if: always()
