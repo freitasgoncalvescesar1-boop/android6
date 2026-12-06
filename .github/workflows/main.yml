@@ -1,0 +1,87 @@
+name: android6-user-root-vnc
+on: workflow_dispatch
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+
+    steps:
+      - name: Habilitar KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Conectar ao Tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TAIL_KEY }}
+
+      - name: Instalar dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11vnc novnc websockify openjdk-17-jdk-headless unzip wget
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdtools.zip
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          unzip -q /tmp/cmdtools.zip -d $HOME/android-sdk/cmdline-tools
+          mv $HOME/android-sdk/cmdline-tools/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          export ANDROID_HOME=$HOME/android-sdk
+          export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "emulator" "platform-tools" "system-images;android-23;google_apis;x86_64"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "$HOME/android-sdk/emulator:$HOME/android-sdk/platform-tools:$HOME/android-sdk/cmdline-tools/latest/bin" >> $GITHUB_PATH
+
+      - name: Criar AVD
+        run: |
+          echo no | avdmanager create avd -n a6 -k "system-images;android-23;google_apis;x86_64" --force
+
+      - name: Iniciar display virtual
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 > /tmp/xvfb.log 2>&1 &
+          echo "DISPLAY=:99" >> $GITHUB_ENV
+
+      - name: Aplicar root (Magisk via rootAVD)
+        env:
+          MAGISK_URL: ${{ secrets.MAGISK_URL }}
+        run: |
+          git clone --depth 1 https://gitlab.com/newbit/rootAVD.git /tmp/rootAVD
+          wget -q "$MAGISK_URL" -O /tmp/rootAVD/Magisk.zip
+          RAMDISK=$ANDROID_HOME/system-images/android-23/google_apis/x86_64/ramdisk.img
+          cd /tmp/rootAVD
+          chmod +x rootAVD.sh
+          ./rootAVD.sh "$RAMDISK"
+
+      - name: Iniciar emulador
+        run: |
+          emulator -avd a6 -memory 2400 -cores 4 -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
+          adb wait-for-device
+          until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 5; done
+          adb shell su -c id || adb shell id
+
+      - name: Expor tela na tailnet (porta 3600)
+        env:
+          VNC_PASS: ${{ secrets.XPASS }}
+        run: |
+          TS_IP=$(tailscale ip -4 | head -1)
+          PORT=3600
+          x11vnc -storepasswd "$VNC_PASS" /tmp/vncpass
+          x11vnc -display :99 -rfbauth /tmp/vncpass -localhost -rfbport 5900 -forever -bg -o /tmp/x11vnc.log
+          websockify --web /usr/share/novnc/ "$TS_IP:$PORT" localhost:5900 > /tmp/websockify.log 2>&1 &
+
+          ENDPOINT="$TS_IP:$PORT"
+          echo "=============================================="
+          echo "IP:PORTA (Tailscale) -> $ENDPOINT"
+          echo "noVNC: http://$ENDPOINT/vnc.html"
+          echo "=============================================="
+
+          {
+            echo "## Tela Android 6 (user + Magisk) disponível"
+            echo ""
+            echo "- **IP:PORTA:** \`$ENDPOINT\`"
+            echo "- **noVNC:** http://$ENDPOINT/vnc.html"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Manter sessão ativa
+        run: sleep 19800
