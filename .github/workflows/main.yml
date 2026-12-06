@@ -1,17 +1,18 @@
-name: android10-termux-ssh-root
+name: android10-root-vnc
 on:
   workflow_dispatch:
     inputs:
-      root:
-        description: 'Aplicar root via Magisk se a imagem não tiver root nativo'
-        type: boolean
-        default: true
+      root_mode:
+        description: 'Modo de root'
+        type: choice
+        options: [auto, magisk, inject, none]
+        default: auto
 
 env:
   ANDROID_SDK_ROOT: /home/runner/android-sdk
   ANDROID_HOME: /home/runner/android-sdk
   ANDROID_AVD_HOME: /home/runner/.android/avd
-  DISPLAY: ':99'
+  DISPLAY: ":99"
 
 jobs:
   android:
@@ -33,7 +34,7 @@ jobs:
       - name: Instalar dependências do sistema
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb x11vnc novnc websockify socat netcat-openbsd \
+          sudo apt-get install -y xvfb x11vnc novnc websockify \
             openjdk-17-jdk-headless unzip wget git file \
             libpulse0 libnss3 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 \
             libgl1 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
@@ -43,7 +44,6 @@ jobs:
         run: |
           SDK=/home/runner/android-sdk
           mkdir -p "$SDK/cmdline-tools"
-
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O /tmp/cmdtools.zip
           unzip -q /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
           rm -rf "$SDK/cmdline-tools/latest"
@@ -67,7 +67,6 @@ jobs:
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd \
             -n a10 -k "system-images;android-29;google_apis;x86_64" --force \
             || { echo "avdmanager falhou"; exit 1; }
-
           test -f "$ANDROID_AVD_HOME/a10.ini" \
             || { echo "a10.ini NÃO FOI CRIADO"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
 
@@ -104,8 +103,35 @@ jobs:
           echo "ROOT_NATIVO=$ROOT_NATIVO" >> "$GITHUB_ENV"
           echo "Root nativo: $ROOT_NATIVO"
 
+      - name: Injetar su (setuid) no /system
+        if: inputs.root_mode == 'inject'
+        env:
+          SU_URL: ${{ secrets.SU_URL }}
+        run: |
+          if [ -z "$SU_URL" ]; then echo "Secret SU_URL não configurado"; exit 1; fi
+          wget -q "$SU_URL" -O /tmp/su
+          file /tmp/su | grep -qi "ELF" \
+            || { echo "SU_URL não é um binário ELF"; exit 1; }
+
+          adb root
+          adb wait-for-device
+          adb disable-verity
+          adb reboot
+          adb wait-for-device
+          timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
+            || { echo "Não bootou após disable-verity"; exit 1; }
+
+          adb root
+          adb wait-for-device
+          adb remount
+          adb shell mkdir -p /system/xbin
+          adb push /tmp/su /system/xbin/su
+          adb shell chown root:root /system/xbin/su
+          adb shell chmod 6755 /system/xbin/su
+          adb shell ls -l /system/xbin/su
+
       - name: Aplicar root via Magisk (rootAVD)
-        if: ${{ inputs.root && env.ROOT_NATIVO != 'true' }}
+        if: ${{ inputs.root_mode == 'magisk' || (inputs.root_mode == 'auto' && env.ROOT_NATIVO != 'true') }}
         run: |
           git clone --depth 1 https://github.com/GuhDoy/rootAVD.git /tmp/rootAVD
           wget -q "https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/com.topjohnwu.magisk_22.1-22100_minAPI17.x86_64.arm64-v8a.armeabi-v7a.x86.nodpi._apkmirror.com.apk" \
@@ -115,6 +141,7 @@ jobs:
 
           cd /tmp/rootAVD
           chmod +x rootAVD.sh
+          # Confira no README do rootAVD o formato exato do argumento
           ./rootAVD.sh system-images/android-29/google_apis/x86_64/ramdisk.img \
             || { echo "rootAVD falhou"; exit 1; }
 
@@ -127,25 +154,15 @@ jobs:
             || { echo "ROOT NÃO ATIVO"; exit 1; }
           echo "Root via Magisk ativo"
 
-      - name: Instalar Termux e sshd no emulador
+      - name: Instalar Termux no emulador
         env:
           TERMUX_URL: https://github.com/freitasgoncalvescesar1-boop/android6/releases/download/apk/termux-app_v0.119.0-beta.1+apt-android-7-github-debug_x86_64.apk
-          SSH_PASS: ${{ secrets.XPASSS }}
         run: |
-          set -e
-
-          if [ -z "${SSH_PASS:-}" ]; then
-            echo "Secret XPASS não configurado"
-            exit 1
-          fi
-
           wget -q "$TERMUX_URL" -O /tmp/termux.apk
           adb install -r /tmp/termux.apk
+          adb shell am start -n com.termux/.HomeActivity
 
-          adb shell pm grant com.termux android.permission.READ_EXTERNAL_STORAGE || true
-          adb shell pm grant com.termux android.permission.WRITE_EXTERNAL_STORAGE || true
-
-      - name: Expor tela e SSH na tailnet
+      - name: Expor tela na tailnet
         env:
           VNC_PASS: ${{ secrets.XPASSS }}
         run: |
@@ -158,6 +175,7 @@ jobs:
 
           echo "=============================================="
           echo "VNC/noVNC: http://$TS_IP:$VNC_PORT/vnc.html"
+          echo "=============================================="
 
           {
             echo "## Android 10 disponível"
