@@ -141,14 +141,21 @@ jobs:
 
           cd /tmp/rootAVD
           chmod +x rootAVD.sh
-          # Confira no README do rootAVD o formato exato do argumento
           ./rootAVD.sh system-images/android-29/google_apis/x86_64/ramdisk.img \
             || { echo "rootAVD falhou"; exit 1; }
 
-          adb reboot
-          adb wait-for-device
+          # Espera o emulador desligar após o rootAVD
+          timeout 120 bash -c 'while adb devices | grep -q "emulator-"; do sleep 5; done' || true
+
+          # Liga de novo com o ramdisk patchado
+          emulator -avd a10 -memory 2400 -cores 4 -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect > /tmp/emulator2.log 2>&1 &
+
+          timeout 180 adb wait-for-device \
+            || { echo "Emulador não apareceu após o root"; tail -n 100 /tmp/emulator2.log; exit 1; }
+
           timeout 900 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = "1" ]; do sleep 5; done' \
-            || { echo "Não bootou após o root"; exit 1; }
+            || { echo "Não bootou após o root"; tail -n 100 /tmp/emulator2.log; exit 1; }
 
           adb shell su -c id | grep -q "uid=0" \
             || { echo "ROOT NÃO ATIVO"; exit 1; }
@@ -164,7 +171,7 @@ jobs:
 
       - name: Expor tela na tailnet
         env:
-          VNC_PASS: ${{ secrets.XPASSS }}
+          VNC_PASS: ${{ secrets.XPASS }}
         run: |
           TS_IP=$(tailscale ip -4 | head -1)
           VNC_PORT=3600
