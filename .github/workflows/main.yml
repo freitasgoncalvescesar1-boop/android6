@@ -24,6 +24,7 @@ jobs:
 
           echo "root:$ROOT_PASS" | sudo chpasswd
           sudo apt remove firefox
+          sudo apt purge -y 'php*' && sudo apt autoremove -y && sudo apt autoclean
           sudo apt update && sudo apt upgrade
           sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
           sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
